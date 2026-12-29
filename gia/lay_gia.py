@@ -24,24 +24,14 @@ def ds_ma():
     if len(ma) < 500: raise ValueError(f'danh sách mã chỉ có {len(ma)}')
     return ma
 
-def tu_vietcap(ma): # mỗi lượt hỏi nhiều mã, trả giá đồng
-    tho = {}
-    for i in range(0, len(ma), 100):
-        for x in json.loads(goi('https://trading.vietcap.com.vn/api/chart/OHLCChart/gap-chart', {'timeFrame': 'ONE_DAY', 'symbols': ma[i:i + 100], 'to': int(time.time()), 'countBack': N + 5}, V)):
-            h = {ngay(int(t)): float(c) for t, c in zip(x.get('t') or [], x.get('c') or []) if c}
-            if h: tho[x['symbol']] = h
-    g = sorted(max(h.items())[1] for h in tho.values())
-    if g and g[len(g) // 2] < 1000: tho = {m: {n: c * 1000 for n, c in h.items()} for m, h in tho.items()}
-    return 'Vietcap', tho
-
-def tu_entrade(ma): # mỗi lượt một mã, giá nghìn đồng
-    den = int(time.time()); tu = den - 55 * 86400; het = time.time() + 480
+def tu_entrade(ma): # mỗi lượt một mã, nguồn ghi giá nghìn đồng
+    den = int(time.time()); tu = den - 55 * 86400; het = time.time() + 900
     def mot(m, lan=2):
         if time.time() > het: raise TimeoutError('hết giờ')
         j = json.loads(goi(f'https://services.entrade.com.vn/chart-api/v2/ohlcs/stock?resolution=1D&symbol={m}&from={tu}&to={den}', lan=lan))
         return m, {ngay(t): c * 1000 for t, c in zip(j.get('t') or [], j.get('c') or []) if c}
     mot('VCB', 1); tho = {}
-    with cf.ThreadPoolExecutor(6) as ex:
+    with cf.ThreadPoolExecutor(8) as ex:
         for f in cf.as_completed([ex.submit(mot, m) for m in ma]):
             try:
                 m, h = f.result()
@@ -49,15 +39,12 @@ def tu_entrade(ma): # mỗi lượt một mã, giá nghìn đồng
             except Exception: pass
     return 'DNSE Entrade', tho
 
-def co_phieu():
-    ma = ds_ma(); print('danh sách', len(ma), 'mã')
-    for f in (tu_vietcap, tu_entrade):
-        t = time.time()
-        try:
-            ten, tho = f(ma); print(ten, len(tho), 'mã,', round(time.time() - t), 'giây')
-            if len(tho) >= 500: break
-        except Exception as e: print(f'::warning::{f.__name__}: {type(e).__name__} {str(e)[:150]}')
-    else: raise ValueError('không nguồn cổ phiếu nào đủ mã')
+def co_phieu(cu):
+    if cu and cu['cp'].get('n'): # đã có giá đóng cửa của phiên mới nhất thì dùng lại, khỏi hỏi nguồn thêm hơn nghìn lượt
+        den = int(time.time()); j = json.loads(goi(f'https://services.entrade.com.vn/chart-api/v2/ohlcs/stock?resolution=1D&symbol=VCB&from={den - 15 * 86400}&to={den}'))
+        if ngay(j['t'][-1]) == cu['cp']['ngay'] and cu['cp'].get('luc', '') >= cu['cp']['ngay'] + 'T15:05': print('cổ phiếu: dùng lại phiên', cu['cp']['ngay']); return cu['cp']
+    t = time.time(); ma = ds_ma(); ten, tho = tu_entrade(ma); print(ten, len(tho), 'trên', len(ma), 'mã,', round(time.time() - t), 'giây')
+    if len(tho) < len(ma) * .8: raise ValueError(f'chỉ lấy được {len(tho)} trên {len(ma)} mã')
     dem = {}
     for h in tho.values():
         for n in h: dem[n] = dem.get(n, 0) + 1
@@ -70,7 +57,7 @@ def co_phieu():
         a = [gon(round(x, 2)) for x in a if x is not None]
         if a: d[m] = [a[-1], a[-2] if len(a) > 1 else a[-1], a]
     print('cổ phiếu', len(d), 'mã, phiên', phien[-1])
-    return {'ng': ten, 'ngay': phien[-1], 'n': phien, 'd': d}
+    return {'ng': ten, 'luc': nay.isoformat(timespec='seconds'), 'ngay': phien[-1], 'n': phien, 'd': d}
 
 def quy():
     ds = json.loads(goi('https://api.fmarket.vn/res/products/filter', {'types': ['NEW_FUND', 'TRADING_FUND'], 'issuerIds': [], 'sortOrder': 'DESC', 'sortField': 'navTo6Months', 'page': 1, 'pageSize': 200, 'isIpo': False, 'fundAssetTypes': [], 'bondRemainPeriods': [], 'searchField': '', 'isBuyByReward': False, 'thirdAppIds': []}))['data']['rows']
@@ -118,7 +105,7 @@ if __name__ == '__main__':
     try: cu = json.load(open(sys.argv[2]))
     except Exception: pass
     o, duoc = {'luc': nay.isoformat(timespec='seconds')}, 0
-    for k, f in (('cp', co_phieu), ('ccq', quy), ('usd', lambda: usd(cu.get('usd'))), ('vt', vang_tg)):
+    for k, f in (('cp', lambda: co_phieu(cu)), ('ccq', quy), ('usd', lambda: usd(cu.get('usd'))), ('vt', vang_tg)):
         try: o[k] = f(); duoc += 1
         except Exception as e:
             print(f'::warning::{k}: {type(e).__name__} {str(e)[:150]}')
