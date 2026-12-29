@@ -1,0 +1,31 @@
+name: Bảng giá
+on:
+  schedule: # giờ UTC: 15:47 và 20:37 giờ Việt Nam các ngày làm việc, 9:17 sáng thứ bảy
+    - cron: '47 8 * * 1-5'
+    - cron: '37 13 * * 1-5'
+    - cron: '17 2 * * 6'
+  workflow_dispatch:
+  push:
+    paths: ['gia/**', '.github/workflows/gia.yml']
+permissions:
+  contents: write
+concurrency:
+  group: gia
+  cancel-in-progress: true
+jobs:
+  gia:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false }
+      - name: Tải giá
+        run: |
+          mkdir ra && git fetch -q --depth 1 origin gia && git show FETCH_HEAD:gia.json > /tmp/cu.json || true
+          python3 -u gia/lay_gia.py ra/gia.json /tmp/cu.json
+          ls -l ra
+      - name: Ghi vào nhánh gia, chỉ giữ một bản mới nhất
+        run: |
+          cd ra && git init -q -b gia && git add gia.json
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -qm 'Bảng giá'
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' '${{ github.token }}' | base64 -w0)" push -qf https://github.com/${{ github.repository }} gia
