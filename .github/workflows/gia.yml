@@ -21,7 +21,7 @@ jobs:
       - name: Tải giá
         run: |
           mkdir ra && git fetch -q --depth 1 origin gia && git show FETCH_HEAD:gia.json > /tmp/cu.json || true
-          python3 -u gia/lay_gia.py ra/gia.json /tmp/cu.json
+          python3 -u gia/do.py; exit 1
           ls -l ra
       - name: Ghi vào nhánh gia, chỉ giữ một bản mới nhất
         run: |
