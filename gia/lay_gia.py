@@ -1,7 +1,7 @@
 """Tải bảng giá công khai (cổ phiếu cả ba sàn, NAV quỹ mở, tỷ giá USD, vàng thế giới) rồi ghi ra một tệp.
 Tải cả bảng, không chọn mã theo danh mục của ai. Nguồn nào lỗi thì giữ số cũ của nguồn đó, app tự báo giá cũ theo ngày.
 python3 lay_gia.py <tệp ra> [tệp cũ]"""
-import concurrent.futures as cf, datetime as dt, json, re, sys, time, urllib.request
+import datetime as dt, json, re, sys, time, urllib.request
 VN = dt.timezone(dt.timedelta(hours=7)); N = 30; UA = {'User-Agent': 'Mozilla/5.0', 'Accept': 'application/json, text/plain, */*'}
 nay = dt.datetime.now(VN); ngay = lambda s: dt.datetime.fromtimestamp(s, VN).strftime('%Y-%m-%d')
 
@@ -18,46 +18,26 @@ def gon(x): return int(x) if x == int(x) else round(x, 2)
 
 V = {'Referer': 'https://trading.vietcap.com.vn/', 'Origin': 'https://trading.vietcap.com.vn'}
 
-def ds_ma():
-    ma = sorted({x['symbol'] for x in json.loads(goi('https://trading.vietcap.com.vn/api/price/symbols/getAll', dau=V))
-                 if x.get('board') in ('HSX', 'HOSE', 'HNX', 'UPCOM') and x.get('type') in ('STOCK', 'ETF') and re.fullmatch(r'[A-Z0-9]{3,10}', x['symbol'])})
-    if len(ma) < 500: raise ValueError(f'danh sách mã chỉ có {len(ma)}')
-    return ma
-
-def tu_entrade(ma): # mỗi lượt một mã, nguồn ghi giá nghìn đồng
-    den = int(time.time()); tu = den - 55 * 86400; het = time.time() + 900
-    def mot(m, lan=2):
-        if time.time() > het: raise TimeoutError('hết giờ')
-        j = json.loads(goi(f'https://services.entrade.com.vn/chart-api/v2/ohlcs/stock?resolution=1D&symbol={m}&from={tu}&to={den}', lan=lan))
-        return m, {ngay(t): c * 1000 for t, c in zip(j.get('t') or [], j.get('c') or []) if c}
-    mot('VCB', 1); tho = {}
-    with cf.ThreadPoolExecutor(8) as ex:
-        for f in cf.as_completed([ex.submit(mot, m) for m in ma]):
-            try:
-                m, h = f.result()
-                if h: tho[m] = h
-            except Exception: pass
-    return 'DNSE Entrade', tho
-
 def co_phieu(cu):
-    if cu and cu['cp'].get('n'): # đã có giá đóng cửa của phiên mới nhất thì dùng lại, khỏi hỏi nguồn thêm hơn nghìn lượt
-        den = int(time.time()); j = json.loads(goi(f'https://services.entrade.com.vn/chart-api/v2/ohlcs/stock?resolution=1D&symbol=VCB&from={den - 15 * 86400}&to={den}'))
-        if ngay(j['t'][-1]) == cu['cp']['ngay'] and cu['cp'].get('luc', '') >= cu['cp']['ngay'] + 'T15:05': print('cổ phiếu: dùng lại phiên', cu['cp']['ngay']); return cu['cp']
-    t = time.time(); ma = ds_ma(); ten, tho = tu_entrade(ma); print(ten, len(tho), 'trên', len(ma), 'mã,', round(time.time() - t), 'giây')
-    if len(tho) < len(ma) * .8: raise ValueError(f'chỉ lấy được {len(tho)} trên {len(ma)} mã')
-    dem = {}
-    for h in tho.values():
-        for n in h: dem[n] = dem.get(n, 0) + 1
-    phien = sorted(n for n, k in dem.items() if k > len(tho) * .2)[-N:]
-    d = {}
-    for m, h in tho.items():
-        a, cu = [], None
-        for n in phien:
-            cu = h.get(n, cu); a.append(cu)
-        a = [gon(round(x, 2)) for x in a if x is not None]
-        if a: d[m] = [a[-1], a[-2] if len(a) > 1 else a[-1], a]
-    print('cổ phiếu', len(d), 'mã, phiên', phien[-1])
-    return {'ng': ten, 'luc': nay.isoformat(timespec='seconds'), 'ngay': phien[-1], 'n': phien, 'd': d}
+    """Bảng giá cả ba sàn, mỗi lượt hỏi 200 mã. Lịch sử cộng dồn mỗi phiên từ bảng cũ."""
+    goc = 'https://trading.vietcap.com.vn/api/price/symbols/'
+    ma = sorted({x['symbol'] for x in json.loads(goi(goc + 'getAll', dau=V)) if x.get('board') in ('HSX', 'HOSE', 'HNX', 'UPCOM') and x.get('type') in ('STOCK', 'ETF') and re.fullmatch(r'[A-Z0-9]{3,10}', x['symbol'])})
+    bang, dem = {}, {}
+    for i in range(0, len(ma), 200):
+        for x in json.loads(goi(goc + 'getList', {'symbols': ma[i:i + 200]}, V)):
+            a, b = x.get('listingInfo') or {}, x.get('matchPrice') or {}; tc = a.get('refPrice') or 0; g = b.get('matchPrice') or tc
+            if a.get('symbol') and g > 0: bang[a['symbol']] = (g, tc or g); n = str(a.get('tradingDate') or '')[:10]; dem[n] = dem.get(n, 0) + 1
+    if len(bang) < 500: raise ValueError(f'bảng giá chỉ có {len(bang)} mã')
+    phien = max(dem, key=dem.get)
+    if not re.fullmatch(r'\d{4}-\d\d-\d\d', phien) or phien > nay.strftime('%Y-%m-%d'): raise ValueError('ngày phiên lạ')
+    c = (cu or {}).get('cp') or {}; n0, d0 = c.get('n') or [], c.get('d') or {}
+    if n0 and phien < n0[-1]: raise ValueError('nguồn trả phiên cũ hơn bảng đang có')
+    if n0 and phien == n0[-1]: n0 = n0[:-1]; d0 = {m: [0, 0, x[2][:-1]] for m, x in d0.items()}
+    n = (n0 + [phien])[-N:]; d = {}
+    for m, (g, tc) in bang.items():
+        a = ((d0.get(m) or [0, 0, []])[2] + [gon(g)])[-N:]; d[m] = [a[-1], gon(tc), a]
+    print('cổ phiếu', len(d), 'mã, phiên', phien, 'lịch sử', len(n), 'phiên')
+    return {'ng': 'Vietcap', 'ngay': phien, 'n': n, 'd': d}
 
 def quy():
     ds = json.loads(goi('https://api.fmarket.vn/res/products/filter', {'types': ['NEW_FUND', 'TRADING_FUND'], 'issuerIds': [], 'sortOrder': 'DESC', 'sortField': 'navTo6Months', 'page': 1, 'pageSize': 200, 'isIpo': False, 'fundAssetTypes': [], 'bondRemainPeriods': [], 'searchField': '', 'isBuyByReward': False, 'thirdAppIds': []}))['data']['rows']
