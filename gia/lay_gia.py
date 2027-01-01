@@ -1,7 +1,7 @@
 """Tải bảng giá công khai (cổ phiếu cả ba sàn, NAV quỹ mở, tỷ giá USD, vàng thế giới) rồi ghi ra một tệp.
 Tải cả bảng, không chọn mã theo danh mục của ai. Nguồn nào lỗi thì giữ số cũ của nguồn đó, app tự báo giá cũ theo ngày.
 python3 lay_gia.py <tệp ra> [tệp cũ]"""
-import datetime as dt, json, re, sys, time, urllib.request
+import datetime as dt, html, json, re, sys, time, urllib.request
 VN = dt.timezone(dt.timedelta(hours=7)); N = 30; UA = {'User-Agent': 'Mozilla/5.0', 'Accept': 'application/json, text/plain, */*'}
 nay = dt.datetime.now(VN); ngay = lambda s: dt.datetime.fromtimestamp(s, VN).strftime('%Y-%m-%d')
 
@@ -80,15 +80,32 @@ def vang_tg():
     if len(h) < 5 or not 500 < h[-1][1] < 50000: raise ValueError('giá vàng lạ')
     print('vàng thế giới', h[-1]); return {'ng': 'Yahoo Finance, hợp đồng COMEX', 'ngay': h[-1][0], 'oz': h[-1][1], 'n': [x[0] for x in h], 'h': [x[1] for x in h]}
 
+def vang_vn(cu):
+    """Giá mua vào, bán ra vàng miếng và vàng nhẫn của các hãng, đồng một chỉ. Trang nguồn không ghi giờ hãng đổi giá nên ngày ở đây là ngày tải."""
+    s = re.sub(r'(?s)<(script|style)\b.*?</\1>', '', goi('https://topi.vn/gia-vang-hom-nay.html', dau={'Accept': 'text/html'}))
+    s = re.sub(r'[\s|]*\|[\s|]*', '|', html.unescape(re.sub(r'<[^>]+>', '|', s))); d = {}; c = cu or {}; nay_ = nay.strftime('%Y-%m-%d')
+    n0, d0 = c.get('n') or [], c.get('d') or {}
+    if n0 and n0[-1] == nay_: n0 = n0[:-1]; d0 = {k: [0, 0, x[2][:-1]] for k, x in d0.items()}
+    S = r'([\d.]{9,11})'
+    for m in re.finditer(r'\|Giá vàng ([^|]{2,30})\|Đơn vị: VNĐ/chỉ\|Mua vào\|Bán ra\|Vàng miếng\|' + S + r'\|' + S + r'\|Vàng nhẫn\|' + S + r'\|' + S + r'(?=\|)', s):
+        for loai, a, b in (('mieng', m[2], m[3]), ('nhan', m[4], m[5])):
+            a, b = int(a.replace('.', '')), int(b.replace('.', ''))
+            if 5e6 < a <= b < a * 1.1 and b < 1e8: d.setdefault(f'{m[1].strip()}|{loai}', [a, b, ((d0.get(f'{m[1].strip()}|{loai}') or [0, 0, []])[2] + [a])[-N:]])
+    if len(d) < 6: raise ValueError(f'chỉ đọc được {len(d)} giá vàng')
+    g = sorted(x[0] for x in d.values())[len(d) // 2]; d = {k: x for k, x in d.items() if abs(x[0] / g - 1) < .2}
+    d = dict(sorted(d.items(), key=lambda x: (not x[0].startswith('DOJI|'), x[0].endswith('|mieng')))) # DOJI, vàng nhẫn trước
+    n = (n0 + [nay_])[-N:]; print('vàng trong nước', len(d), 'giá', nay_)
+    return {'ng': 'Trang tổng hợp giá của các hãng vàng', 'ngay': nay_, 'n': n, 'd': d}
+
 if __name__ == '__main__':
     cu = {}
     try: cu = json.load(open(sys.argv[2]))
     except Exception: pass
     o, duoc = {'luc': nay.isoformat(timespec='seconds')}, 0
-    for k, f in (('cp', lambda: co_phieu(cu)), ('ccq', quy), ('usd', lambda: usd(cu.get('usd'))), ('vt', vang_tg)):
+    for k, f in (('cp', lambda: co_phieu(cu)), ('ccq', quy), ('usd', lambda: usd(cu.get('usd'))), ('vt', vang_tg), ('vang', lambda: vang_vn(cu.get('vang')))):
         try: o[k] = f(); duoc += 1
         except Exception as e:
             print(f'::warning::{k}: {type(e).__name__} {str(e)[:150]}')
             if cu.get(k): o[k] = cu[k]
     if not duoc: sys.exit('Không nguồn nào trả giá, giữ nguyên bảng cũ.')
-    json.dump(o, open(sys.argv[1], 'w'), ensure_ascii=False, separators=(',', ':')); print('được', duoc, 'trên 4 nguồn')
+    json.dump(o, open(sys.argv[1], 'w'), ensure_ascii=False, separators=(',', ':')); print('được', duoc, 'trên 5 nguồn')
