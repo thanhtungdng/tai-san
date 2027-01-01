@@ -1,0 +1,26 @@
+name: Thử giá vàng (chỉ đọc, không ghi bảng giá)
+on:
+  push:
+    branches: [thu-gia]
+    paths: ['thu/**']
+permissions:
+  contents: read
+jobs:
+  thu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with: { persist-credentials: false }
+      - run: |
+          cd thu && python3 -u - <<'P'
+          import time, thu_vang as g
+          for i in range(3):
+              t = time.time()
+              try:
+                  a = g.vang_vn(None)
+                  print('LUOT', i + 1, 'DUOC', round(time.time() - t, 1), 'giay')
+                  for k, x in a['d'].items(): print('  ', k, x[:2])
+              except Exception as e: print('LUOT', i + 1, 'LOI', type(e).__name__, str(e)[:200])
+              time.sleep(15)
+          P
